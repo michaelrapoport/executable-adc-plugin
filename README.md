@@ -1,24 +1,37 @@
-# Executable ADC Plugin (`executable-adc-plugin`)
+![executable-adc-plugin banner](assets/banner.png)
+
+# executable-adc-plugin
+
+**Diskless pluggable credential provider for Google Cloud `external_account` ADC and Workload Identity Federation.**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Python >= 3.11](https://img.shields.io/badge/Python-%3E%3D3.11-3776AB.svg)](https://www.python.org/)
+[![Sponsor](https://img.shields.io/badge/Sponsor-GitHub%20Sponsors-ea4aaa.svg)](https://github.com/sponsors/michaelrapoport)
 
-A pluggable executable credential provider built for Google Cloud’s official **Pluggable / Executable-Sourced External Account Credentials** (`external_account` + Workload Identity Federation). Instead of storing plaintext OAuth refresh tokens or Service Account JSON keys on disk, `exec-adc` stores secrets in your **OS Keyring** and emits short-lived OIDC/JWT subject tokens on `stdout` whenever any Google Cloud or Vertex AI SDK initializes Application Default Credentials (ADC).
+`executable-adc-plugin` (`exec-adc`) eliminates plaintext OAuth refresh tokens and static Service Account JSON keys on developer machines. It plugs directly into Google's official `credential_source.executable` ADC protocol—pulling OIDC refresh tokens or asymmetric signing keys from your **OS Keyring** and emitting short-lived subject tokens for Google Security Token Service (`sts.googleapis.com`) exchange.
 
-## Why This Exists
+---
 
-Zero-trust workstations and regulated teams often prohibit plaintext refresh tokens (`~/.config/gcloud`) or static Service Account keys on disk. Google’s official auth libraries (`google-auth`, `google-auth-library`, Go `oauth2/google`) natively support `credential_source.executable` inside `external_account` ADC configs, exchanging the executable’s `stdout` subject token at `https://sts.googleapis.com/v1/token` via Workload Identity Federation.
+## What Makes It Different
 
-## Features
+- **Zero Plaintext Secrets on Disk:** Only non-secret profile metadata lives in `~/.config/exec-adc/profiles.json`; refresh tokens and `RS256`/`ES256` private keys stay inside Windows Credential Manager, macOS Keychain, or Linux Secret Service.
+- **Drop-In Compatibility with Unmodified SDKs:** Generates standard `external_account` ADC JSON files (`GOOGLE_APPLICATION_CREDENTIALS`) that work natively with Google Cloud and Vertex AI libraries when `GOOGLE_EXTERNAL_ACCOUNT_ALLOW_EXECUTABLES=1` is set.
+- **Verified Pluggable Protocol:** `exec-adc fetch` runs non-interactively with strict `stdout` JSON hygiene (`version: 1` envelope), clock-skew buffering, and zero shell interpolation.
 
-- **Zero Plaintext Secrets on Disk:** OIDC refresh tokens and asymmetric private keys are stored in the OS Keyring (`keyring`: Windows Credential Manager, macOS Keychain, Linux Secret Service).
-- **Two Token Providers:**
-  - `oidc`: Generic OIDC Discovery + `127.0.0.1` loopback PKCE `S256` interactive `login` + headless refresh during `fetch`.
-  - `local-jwt`: Generates/loads an `RS256` or `ES256` keypair in the OS Keyring, exports RFC 7517 JWKS (`export-jwks`), and signs short-lived JWT assertions on demand.
-- **Official Pluggable Auth Envelope:** `exec-adc fetch` emits strictly single-line `version: 1` JSON to `stdout` compatible with `google-auth`.
-- **Config Generator:** `exec-adc generate-adc-config` writes compliant `external_account` JSON (see [examples/external_account.example.json](examples/external_account.example.json)).
+## Key Capabilities
 
-## Installation & Quick Start
+- **Corporate & Custom OIDC Support (`oidc`):** Discovers `.well-known/openid-configuration`, authenticates via `127.0.0.1` loopback PKCE (`S256`), and refreshes `id_token`s headlessly during `fetch`.
+- **Self-Issued Asymmetric Assertions (`local-jwt`):** Generates keyring-backed `RS256` or `ES256` keypairs, exports RFC 7517 public JWKS (`export-jwks`) for Workload Identity Pool setup, and mints short-lived JWTs.
+- **One-Command ADC Config Generation:** `generate-adc-config` outputs ready-to-use `external_account` configs with optional service account impersonation.
+
+## Tech Stack
+
+- **CLI & Config:** Python `>=3.11`, `Typer`, `Pydantic v2`
+- **Secret Storage & Crypto:** `keyring`, `PyJWT[crypto]`, `cryptography`
+- **HTTP & Federation:** `httpx`, verified against `google-auth` (`pluggable` / `identity_pool`)
+- **Testing:** `pytest`, `respx`, end-to-end `google.auth.load_credentials_from_file()` test suite
+
+## Quick Start
 
 ```bash
 git clone https://github.com/michaelrapoport/executable-adc-plugin.git
@@ -28,37 +41,25 @@ uv pip install --python .venv/bin/python -e ".[dev]"
 .venv/bin/python -m pytest -v
 ```
 
-### Example: OIDC Provider Workflow
+Configure an OIDC profile, sign in once, generate the `external_account` config (see [examples/external_account.example.json](examples/external_account.example.json)), and enable pluggable ADC execution:
 
 ```bash
-# 1. Configure profile (non-secret metadata stored in ~/.config/exec-adc/profiles.json)
-exec-adc configure --profile default --provider oidc \
-  --issuer https://accounts.example.com --client-id your-oidc-client-id
-
-# 2. Authenticate once via browser PKCE (stores refresh_token in OS keyring)
+exec-adc configure --profile default --provider oidc --issuer https://accounts.example.com --client-id your-client-id
 exec-adc login --profile default
-
-# 3. Generate Google external_account ADC file
 exec-adc generate-adc-config --profile default \
   --audience //iam.googleapis.com/projects/123456789/locations/global/workloadIdentityPools/dev-pool/providers/oidc \
   --out ./wif-adc.json
 
-# 4. Run any unmodified GCP / Vertex AI SDK
 export GOOGLE_APPLICATION_CREDENTIALS=./wif-adc.json
 export GOOGLE_EXTERNAL_ACCOUNT_ALLOW_EXECUTABLES=1
 ```
 
-## CLI Reference
+## Provider Variants
 
-| Command | Description |
-|---|---|
-| `exec-adc configure` | Save non-secret profile metadata (`oidc` or `local-jwt`) and initialize keypair if `local-jwt`. |
-| `exec-adc login` | Run interactive OIDC PKCE browser login and store refresh token in OS keyring. |
-| `exec-adc export-jwks` | Output public RFC 7517 JWKS JSON for configuring a `local-jwt` WIF provider. |
-| `exec-adc generate-adc-config` | Write a Google `external_account` JSON file pointing to `exec-adc fetch`. |
-| `exec-adc fetch` | Invoked by Google Auth Library; prints Pluggable Auth JSON envelope to `stdout`. |
-| `exec-adc status` | Inspect profile configuration and keyring secret presence (without revealing secrets). |
-| `exec-adc logout` | Delete stored keyring secrets for the profile. |
+| Provider | Command Flag | Best For |
+|---|---|---|
+| **OIDC PKCE (`oidc`)** | `--provider oidc` | Integrating enterprise IdPs (Okta, Entra ID, Keycloak) with GCP Workload Identity Pools |
+| **Local JWT (`local-jwt`)** | `--provider local-jwt` | Environments without an external IdP—exports public JWKS for a WIF OIDC provider while keeping private keys in the OS keyring |
 
 ## Documentation
 
@@ -68,11 +69,11 @@ export GOOGLE_EXTERNAL_ACCOUNT_ALLOW_EXECUTABLES=1
 - [Security Policy](SECURITY.md)
 - [Contributing](CONTRIBUTING.md)
 
-## Support & Donations
+## Support
 
-If you find this project helpful and want to support ongoing open-source work:
+If this project helps keep plaintext credentials off your disks, consider supporting its development:
 
-- **Cash / Card (GitHub Sponsors):** [https://github.com/sponsors/michaelrapoport](https://github.com/sponsors/michaelrapoport)
+- **GitHub Sponsors (Cash / Card):** [https://github.com/sponsors/michaelrapoport](https://github.com/sponsors/michaelrapoport)
 - **Crypto:**
   - **Bitcoin (BTC):** `19ZDZWMcUYhwPaHSft7ghB1cuYctBA4VYS`
   - **Ethereum (ETH):** `0xEa467B363C4169eE5FcF2878afA2a97Bd75CB915`
@@ -82,4 +83,4 @@ If you find this project helpful and want to support ongoing open-source work:
 ## Author & License
 
 - **Author:** **Michael Rapoport** — [michaelrapoport@gmail.com](mailto:michaelrapoport@gmail.com) · [github.com/michaelrapoport](https://github.com/michaelrapoport)
-- **License:** [MIT License](LICENSE) — Copyright (c) 2026 Michael Rapoport
+- **License:** [MIT License](LICENSE)
